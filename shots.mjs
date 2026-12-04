@@ -87,6 +87,14 @@ try {
     writeFileSync(join(OUT, file), Buffer.from(png.split(',')[1], 'base64'));
     console.log('saved', file);
   }
+  // Weekly summary cards, one per week of the split.
+  const weeks = await evaluate(`[...document.querySelectorAll('#wk-pick option')].map((o) => o.value)`);
+  for (const w of weeks) {
+    const png = await evaluate(`(async () => { const p = document.querySelector('#wk-pick'); p.value = ${JSON.stringify(w)};
+      await drawWeekly(); return document.querySelector('#wk-canvas').toDataURL('image/png'); })()`);
+    writeFileSync(join(OUT, `week of ${w}.png`), Buffer.from(png.split(',')[1], 'base64'));
+    console.log('saved', `week of ${w}.png`);
+  }
 } finally {
   ws?.close();
   chrome.kill();

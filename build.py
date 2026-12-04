@@ -25,7 +25,7 @@ OUT = HERE / "index.html"
 FLOOR = 8
 FLOOR_OVERRIDES = {              # high-rep lifts
     "cable forearm curl": 10, "wrist curl": 10, "face pulls": 10,
-    "shrugs": 10, "cable lat raise": 10,
+    "shrugs": 10, "barbell shrugs": 10, "cable lat raise": 10,
 }
 REP_CAP = 15                    # averaging this many at a weight = move up regardless
 CLOSE_WITHIN = 1.0             # "close" when the prediction is this many reps under the floor
@@ -71,6 +71,7 @@ MUSCLES = {
     "rear delt fly": (["rear_delts"], ["upper_back"]),
     "dumbbell er": (["rear_delts"], ["upper_back"]),          # rotator cuff sits under the rear delt
     "shrugs": (["traps"], ["upper_back", "forearm_flex"]),
+    "barbell shrugs": (["traps"], ["upper_back"]),            # strapped, so grip barely works
     # arms
     "ez-bar cable curl": (["biceps"], ["brachialis", "forearm_flex"]),
     "single arm cable curls": (["biceps"], ["brachialis", "forearm_flex"]),
@@ -85,6 +86,10 @@ MUSCLES = {
     "hack squat": (["quads"], ["glutes", "adductors"]),
     "bulgarian split": (["quads", "glutes"], ["adductors", "hamstrings"]),
     "db rdl": (["hamstrings", "glutes"], ["lower_back", "adductors", "forearm_flex"]),
+    "bb rdl": (["hamstrings", "glutes"], ["lower_back", "adductors", "upper_back"]),
+    "hex bar deadlift": (["quads", "glutes", "hamstrings"], ["lower_back", "adductors", "traps", "upper_back", "forearm_flex"]),
+    "leg press": (["quads", "glutes"], ["adductors", "hamstrings"]),
+    "neutral cable chops": (["obliques"], ["abs", "front_delts", "glutes"]),
     "hip thrust": (["glutes"], ["hamstrings", "quads", "adductors"]),
     "leg extension": (["quads"], []),
     "hamstring curl": (["hamstrings"], ["calves"]),
@@ -118,6 +123,10 @@ REASSIGN = {
 }
 # Machines whose empty sled/arm weighs something. You log the plates you add;
 # the math (est. max, jump size, move-up prediction, pounds moved) adds this on.
+# First Monday of the PPLPP split. Weekly % changes start the week after.
+SPLIT_START = "2026-11-09"
+# Training days planned per week, from the week (Monday label) each count starts.
+DAYS_PER_WEEK = {"2026-11-09": 5, "2026-11-30": 6}     # Sat hinge day added week of 11/30
 BASE_WEIGHT = {"hack squat": 105, "hip thrust": 50}   # both confirmed at the gym 11/11/2026
 # Cell fills: cyan = death set, either blue = different machine (skip it).
 DEATH_FILL = "FF00FFFF"
@@ -146,6 +155,7 @@ ALIASES = {
     "leg ext": "leg extension", "hammy curl": "hamstring curl",
     "hip thrusts": "hip thrust",
     "lean shrug": "shrugs", "neutral grip cable shrugs": "shrugs",
+    "bb shrugs": "barbell shrugs", "bb shrug": "barbell shrugs", "barbell shrug": "barbell shrugs",
     "tricep dip": "dips",
     "cable lateral raise": "cable lat raise",
     "s-a machine preacher curls": "s-a machine preacher curl",
@@ -194,8 +204,24 @@ def read_workbook(path):
                 yield sheet.get("name"), rows[num]
 
 
+SCHEME = r"\d+\s*x\s*(?:f|\d).*$"      # "4xf (S4 death)" or "4 x 4-6"
+
+
+def rep_range(scheme):
+    """(low, high) for a rep-range lift like "4 x 4-6", else None (to failure)."""
+    m = re.search(r"\d+\s*x\s*(\d+)\s*-\s*(\d+)", scheme or "", re.I)
+    return (int(m[1]), int(m[2])) if m else None
+
+
+def train_week(d):
+    """Monday that labels d's training week. Weeks run Sunday to Saturday, so a
+    Sunday session counts toward the week it starts (Mon-Fri split)."""
+    return (d - dt.timedelta(days=d.weekday()) + dt.timedelta(days=7 if d.weekday() == 6 else 0)).isoformat()
+
+
 def lift_key(header):
-    name = re.sub(r"\s*\d+\s*xf.*$", "", header, flags=re.I).strip().lower()
+    name = re.sub(r"\s*" + SCHEME, "", header, flags=re.I).strip().lower()
+    name = re.sub(r"\s+(w/|with)\s*straps?$", "", name)     # straps don't make it a new lift
     return ALIASES.get(name, name)
 
 
@@ -213,16 +239,18 @@ def is_header(row):
 
 def load(path, source):
     """Sessions from one workbook. A tab can hold several header rows (each new
-    routine starts a new one); only rows under a tab's last header are that
-    day's current routine."""
+    routine starts a new one); rows under a tab's last header are that day's
+    current routine. Since the split started, a new header that only swaps a
+    lift or two keeps the other lifts' history on that day."""
     sessions = []
-    header, block = {}, {}
+    header, block, latest = {}, {}, {}
     for tab, row in read_workbook(path):
         if TRACKER_TAB.search(tab):
             continue
         if is_header(row):
             header = {col: cell[1] for col, cell in row.items() if col != "A"}
             block[tab] = block.get(tab, 0) + 1
+            latest[tab] = {lift_key(h) for h in header.values() if h}
             continue
         try:
             date = dt.date(1899, 12, 30) + dt.timedelta(days=int(float(row["A"][1])))
@@ -236,14 +264,15 @@ def load(path, source):
                 continue
             title = header[col]
             sessions.append(dict(
-                lift=lift_key(title), title=re.sub(r"\s*\d+\s*xf.*$", "", title, flags=re.I).strip(),
-                scheme=(re.search(r"\d+\s*xf.*$", title, re.I) or [""])[0],
+                lift=lift_key(title), title=re.sub(r"\s*" + SCHEME, "", title, flags=re.I).strip(),
+                scheme=(re.search(SCHEME, title, re.I) or [""])[0],
                 backoff=[int(n) - 1 for n in re.findall(r"S(\d+)\s*\d+\s*%", title, re.I)],
                 tab=tab, block=block[tab], date=date.isoformat(), sets=sets, formula=formula, source=source,
                 death=fill == DEATH_FILL or bool(re.search(r"death|\bS\d+\s*d\b", title, re.I)),
                 skewed=fill in SKEWED_FILLS))
     for s in sessions:
-        s["current_block"] = s["block"] == block[s["tab"]]
+        s["current_block"] = s["block"] == block[s["tab"]] or (
+            s["date"] >= SPLIT_START and s["lift"] in latest[s["tab"]])
         s["day"] = s["tab"] if s["current_block"] else "Old routine"
         s["last_block"] = block[s["tab"]]
     return sessions
@@ -273,10 +302,32 @@ def best_e1rm(lift, sets):
     return max(e1rm(w + b, r) for w, r in sets) - b
 
 
+EZ_BAR = {"ez-bar skull crusher", "reverse curl",     # bars: 5-lb plates a side = +10
+          "hex bar deadlift", "bb rdl", "barbell shrugs"}
+DUMBBELL = {"hammer curl"}                             # dumbbell lifts without "DB" in the name
+
+
+# Selectorized machines: stack plates 10-50 by 10, then every 15 (65, 80, 95, ...),
+# plus a +5 toggle on any plate. So 65, 70, 80, 85, 95, 100 ... (no 75, 90).
+STACK_MACHINES = {"machine shoulder press", "machine chest press", "s-a machine row",
+                  "s-a machine preacher curl", "leg extension", "hamstring curl", "rear delt fly", "leg press"}
+
+
+def stack_weights(top=400):
+    plates = list(range(10, 51, 10))
+    while plates[-1] < top:
+        plates.append(plates[-1] + 15)
+    return sorted({p + t for p in plates for t in (0, 5)})
+
+
 def increment(lift, w):
-    """Smallest sensible jump: about 2.5-5% where add-ons allow it."""
-    if "db" in lift.split():
-        return 2.5 if w < 30 else 5
+    """Smallest jump the equipment allows."""
+    if lift in STACK_MACHINES:
+        return next(x for x in stack_weights() if x > w) - w
+    if lift in EZ_BAR:
+        return 10
+    if "db" in lift.split() or lift in DUMBBELL:
+        return 2.5 if w < 30 else 5                    # rack: ... 25, 27.5, 30, then every 5
     return 5 if w + BASE_WEIGHT.get(lift, 0) >= 100 else 2.5   # smallest add-on is 2.5 lbs
 
 
@@ -308,7 +359,7 @@ def avg_reps(s):
     return sum(reps) / len(reps)
 
 
-def assess(lift, history, day=None):
+def assess(lift, history, day=None, rng=None):
     """Decide what to do next time for one lift on one workout day.
 
     The move-up call looks only at that day's sessions, so a lift done on two
@@ -352,6 +403,22 @@ def assess(lift, history, day=None):
     since_jump = [s for s in usable[jumped + 1:] if s["top"] == weight] if jumped is not None else []
     too_heavy = (usable[jumped]["top"] if len(since_jump) >= 2
                  and max(s["avg"] for s in since_jump) < TOO_HEAVY_AVG else None)
+    if rng:
+        # Rep-range lift (not to failure): double progression. Every set at the
+        # top of the range = add a jump; under the bottom twice in a row = too heavy.
+        lo, hi = rng
+        reps = [r for w, r in last["sets"] if w == weight]
+        out.update(floor=lo, target=hi, range=[lo, hi], last_reps=reps, capped=False)
+        short = sum(r < hi for r in reps)
+        if short == 0:
+            out["status"] = "move"
+        elif len(at_weight) >= 2 and all(s["avg"] < lo for s in at_weight[-2:]):
+            out.update(status="drop", prev_weight=prev_weight or weight - inc)
+        elif short == 1:
+            out["status"] = "close"
+        else:
+            out["status"] = "build"
+        return out
     if pred >= floor or last["avg"] >= REP_CAP:
         out["status"] = "move"
     elif too_heavy:
@@ -379,7 +446,7 @@ def weekly_drops(sessions):
         k = (s["lift"], s["tab"], s["block"])   # same day of the same routine
         if k in prev and score <= prev[k] * (1 - FATIGUE_PCT / 100):
             d = dt.date.fromisoformat(s["date"])
-            week = (d - dt.timedelta(days=d.weekday())).isoformat()
+            week = train_week(d)
             weeks.setdefault(week, []).append(dict(
                 name=s["title"], day=s["day"], from_=round(prev[k] - b), to=round(score - b),
                 pct=round(100 * (1 - score / prev[k]))))
@@ -393,7 +460,7 @@ def weekly_volume(sessions, current_tabs):
     muscles, workouts, by_day = {}, {}, {}
     for s in sessions:
         d = dt.date.fromisoformat(s["date"])
-        week = (d - dt.timedelta(days=d.weekday())).isoformat()
+        week = train_week(d)
         b = BASE_WEIGHT.get(s["lift"], 0)
         n, lbs = len(s["sets"]), sum((w + b) * r for w, r in s["sets"])
         primary, secondary = MUSCLES.get(s["lift"], ([], []))
@@ -441,7 +508,7 @@ def load_death(path, day_tabs):
         start = dt.date(today.year, int(m[1]), int(m[2]))
         if start > today + dt.timedelta(days=60):
             start = start.replace(year=today.year - 1)
-        week = (start - dt.timedelta(days=start.weekday())).isoformat()
+        week = train_week(start)
         for col, (formula, _, _) in row.items():
             drops = parse_sets(formula) if formula and col in header else None
             if drops:
@@ -453,14 +520,16 @@ def load_death(path, day_tabs):
 def load_times(path, sessions):
     """Workout length from each day tab's "Time" column (a duration cell, stored as
     a fraction of a day), with that date's sets and pounds for pace."""
-    out, header = [], {}
+    out, time_col = [], {}
     for tab, row in read_workbook(path):
         if TRACKER_TAB.search(tab):
             continue
         if is_header(row):
-            header = {c: (v[1] or "").strip().lower() for c, v in row.items()}
+            # A new routine header without a "Time" label keeps the tab's old Time column.
+            col = next((c for c, v in row.items() if (v[1] or "").strip().lower() == "time"), None)
+            time_col[tab] = col or time_col.get(tab)
             continue
-        col = next((c for c, h in header.items() if h == "time"), None)
+        col = time_col.get(tab)
         try:
             date = dt.date(1899, 12, 30) + dt.timedelta(days=int(float(row["A"][1])))
             frac = float(row[col][1])
@@ -503,8 +572,8 @@ def build():
                 current_order.append(k)
 
     def split_header(text):
-        return (re.sub(r"\s*\d+\s*xf.*$", "", text, flags=re.I).strip(),
-                (re.search(r"\d+\s*xf.*$", text, re.I) or [""])[0])
+        return (re.sub(r"\s*" + SCHEME, "", text, flags=re.I).strip(),
+                (re.search(SCHEME, text, re.I) or [""])[0])
 
     lifts = []
     for k in list(by_lift) + [k for k in tab_of if k not in by_lift]:   # new lifts have no history yet
@@ -514,8 +583,8 @@ def build():
                          avg=round(avg_reps(s), 1), e1rm=round(best_e1rm(k, s["sets"]), 1))
                     for s in hist]
         for day in tab_of.get(k) or [None]:
-            a = assess(k, hist, day)
             name, scheme = split_header(header_text[(k, day)]) if day else (hist[-1]["title"], hist[-1]["scheme"])
+            a = assess(k, hist, day, rep_range(scheme) if day else None)
             lifts.append(dict(
                 id=f"{k}|{day or ''}", key=k, name=name, scheme=scheme, day=day,
                 current=day is not None, order=col_pos.get((k, day), 999),
@@ -527,7 +596,7 @@ def build():
         print("No muscle map for:", ", ".join(unmapped), "(add them to MUSCLES)")
     weeks = weekly_drops(sessions)
     last = dt.date.fromisoformat(sessions[-1]["date"])
-    this_week = (last - dt.timedelta(days=last.weekday())).isoformat()
+    this_week = train_week(last)
     drops = [{**d, "from": d.pop("from_")} for d in weeks.get(this_week, [])]
     data = dict(fatigue=dict(week=this_week, drops=drops) if len(drops) >= FATIGUE_LIFTS else None,built=dt.datetime.now().strftime("%a %b %-d, %-I:%M %p"),
                 first=sessions[0]["date"], last=sessions[-1]["date"],
@@ -536,7 +605,7 @@ def build():
                            hold=HOLD_SESSIONS, too_heavy=TOO_HEAVY_AVG,
                            fatigue_lifts=FATIGUE_LIFTS, fatigue_pct=FATIGUE_PCT),
                 lifts=lifts, volume=weekly_volume(sessions, tabs), death=load_death(CURRENT, tabs),
-                times=load_times(CURRENT, sessions))
+                times=load_times(CURRENT, sessions), split_start=SPLIT_START, days_per_week=DAYS_PER_WEEK)
     page = (HERE / "template.html").read_text()
     OUT.write_text(page.replace("/*__DATA__*/null", json.dumps(data)))
     ready = [f'{l["name"]} ({l["day"]})' for l in lifts if l["current"] and l["status"] == "move"]

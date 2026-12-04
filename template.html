@@ -168,7 +168,7 @@ table.vol tr.total td { border-top: 2px solid var(--charcoal); font-weight: 700;
 .sum-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; }
 .sum-controls select { font: inherit; padding: 4px 8px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); margin-left: 6px; }
 .sum-controls button { background: var(--cyan); color: #FFFFFF; border: 0; padding: 6px 16px; font: inherit; font-weight: 700; cursor: pointer; }
-#sum-canvas { width: 100%; max-width: 540px; height: auto; display: block; box-shadow: 0 6px 24px rgb(0 0 0 / .18); }
+#sum-canvas, #wk-canvas { width: 100%; max-width: 540px; height: auto; display: block; box-shadow: 0 6px 24px rgb(0 0 0 / .18); }
 .dpct { display: block; font-size: .78rem; font-weight: 700; }
 .dpct.up { color: var(--cyan); } .dpct.down { color: var(--red); }
 .vkey { display: flex; flex-wrap: wrap; gap: 14px; font-size: .9rem; color: var(--muted); }
@@ -195,7 +195,7 @@ table.vol tr.total td { border-top: 2px solid var(--charcoal); font-weight: 700;
   <nav class="tabs" role="tablist">
     <button role="tab" data-view="board" aria-selected="true">Board</button>
     <button role="tab" data-view="volume" aria-selected="false">Weekly volume</button>
-    <button role="tab" data-view="summary" aria-selected="false">Daily summary</button>
+    <button role="tab" data-view="summary" aria-selected="false">Summaries</button>
   </nav>
 
   <div class="view" id="view-board">
@@ -256,7 +256,7 @@ table.vol tr.total td { border-top: 2px solid var(--charcoal); font-weight: 700;
       <div class="banner"><small id="time-sub"></small><h2>Time in the gym</h2></div>
       <div class="table-scroll" id="vol-time" style="margin-top:12px"></div>
     </section>
-    <p class="muted" style="margin:0">Weeks run Monday to Sunday, newest on the left. Every logged set counts, including different-machine sets, since the work was still done. The day pages only start with the new split; your bro-split history still counts in the chart and muscle table. Death-set drops count as the sets you wrote in the formula. Muscles come from the same map as the body figures on the Board tab.</p>
+    <p class="muted" style="margin:0">Weeks run Sunday to Saturday (a Sunday session counts toward the week it starts), newest on the left. Every logged set counts, including different-machine sets, since the work was still done. The day pages only start with the new split; your bro-split history still counts in the chart and muscle table. Death-set drops count as the sets you wrote in the formula. Muscles come from the same map as the body figures on the Board tab.</p>
   </div>
 
   <div class="view" id="view-summary" hidden>
@@ -268,6 +268,15 @@ table.vol tr.total td { border-top: 2px solid var(--charcoal); font-weight: 700;
         <span class="muted" id="sum-msg"></span>
       </div>
       <canvas id="sum-canvas" width="1080" height="1350"></canvas>
+    </section>
+    <section class="day-block">
+      <div class="banner"><small>A whole training week (Sunday to Saturday) on one card: totals, muscles, each day, next week's calls</small><h2>Weekly summary</h2></div>
+      <div class="sum-controls">
+        <label>Week <select id="wk-pick"></select></label>
+        <button type="button" id="wk-save">Save PNG</button>
+        <span class="muted" id="wk-msg"></span>
+      </div>
+      <canvas id="wk-canvas" class="sum-canvas" width="1080" height="1350"></canvas>
     </section>
   </div>
 </div>
@@ -285,7 +294,7 @@ const el = (tag, attrs = {}, ...kids) => {
   return n;
 };
 // Days are named by workout ("Push - Tricep Focus"), not by weekday.
-const dayName = (t) => (t || '').replace(/^(Mon|Tues?|Wed|Thurs?|Fri|Sat|Sun)\s+/, '').replace('BicepForearm', 'Bicep & Forearm');
+const dayName = (t) => (t || '').replace(/^(Mon|Tues?|Wed|Thurs?|Fri|Sat|Sun)\s*(-\s*)?/, '').replace('BicepForearm', 'Bicep & Forearm');
 const fmtW = (w) => String(+w.toFixed(2));
 const fmtDate = (iso) => new Date(iso + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const LABEL = { move: 'Move up', close: 'Close', build: 'Build reps', holding: 'Holding', drop: 'Too heavy', new: 'New' };
@@ -295,6 +304,15 @@ function advice(l) {
   if (l.status === 'new') return 'No sessions yet. Log one and the board makes its first call.';
   const at = `${fmtW(l.weight)} lbs`;
   const avg = `${l.avg} reps a set`;
+  if (l.range) {
+    const [lo, hi] = l.range, got = l.last_reps.join(', ');
+    switch (l.status) {
+      case 'move': return `${got} at ${at}: every set hit ${hi}. Add ${fmtW(l.next_weight - l.weight)}: ${fmtW(l.next_weight)} next time, and build back up from ${lo}.`;
+      case 'close': return `${got} at ${at}. One set short of ${hi}. Get every set to ${hi} with 1–2 left in the tank, then go to ${fmtW(l.next_weight)}.`;
+      case 'drop': return `${at} has you under ${lo} reps a set two sessions running. Back to ${fmtW(l.prev_weight)} and work up to ${hi} again.`;
+      default: return `${got} at ${at}. Stay here until every set hits ${hi} with 1–2 left in the tank, then go to ${fmtW(l.next_weight)}.`;
+    }
+  }
   switch (l.status) {
     case 'move': return l.predicted >= l.floor
       ? `${avg} at ${at}. At ${fmtW(l.next_weight)} that projects to about ${l.predicted}, still over the ${l.floor}-rep floor. Load it next time.`
@@ -713,7 +731,8 @@ document.querySelectorAll('.seg:not(.days) button').forEach((b) => b.addEventLis
 // ---- Death sets (tracker tab) ---------------------------------------------------
 const chain = (drops) => drops.map(([w, r]) => `${fmtW(w)}×${r}`).join(' → ');
 const pct = (now, before) => before ? Math.round(100 * (now - before) / before) : null;
-const weekOf = (date) => { const d = new Date(date + 'T12:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
+// Training weeks run Sunday to Saturday and are labelled by their Monday (matches build.py train_week).
+const weekOf = (date) => { const d = new Date(date + 'T12:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + (d.getDay() === 0 ? 7 : 0)); return d.toISOString().slice(0, 10); };
 const fmtMin = (m) => `${Math.round(m)} min`;
 // Last logged time on the same day before this one; old-split workouts aren't a baseline.
 function prevTime(t) {
@@ -744,19 +763,21 @@ function renderTime() {
           return el('td', { class: 'num' }, `${h}h ${String(Math.round(m - h * 60)).padStart(2, '0')}m`,
             el('small', { text: pace({ minutes: m, sets: xs.reduce((a, x) => a + x.sets, 0), lbs: xs.reduce((a, x) => a + x.lbs, 0) }, lbs) })); })))));
 }
+// The last week before w that has an entry for this tracker column (skips missed weeks).
+const lastTracked = (id, w) => DATA.death.weeks[Object.keys(DATA.death.weeks).filter((k) => k < w && DATA.death.weeks[k][id]).sort().at(-1)]?.[id];
 const prevWeek = (w) => { const d = new Date(w + 'T12:00'); d.setDate(d.getDate() - 7); return d.toISOString().slice(0, 10); };
 function renderDeath() {
   const D = DATA.death, weeks = Object.keys(D.weeks).sort().reverse();
   const lbs = volMode === 'lbs';
   if (!D.columns.length || !weeks.length) { $('#vol-death').replaceChildren(el('p', { class: 'muted', text: 'Nothing in the tracker yet.' })); return; }
-  $('#death-sub').textContent = `From your "Attempt at death set tracker" tab. ${lbs ? 'Pounds' : 'Reps'} across the drops after your last full set; % is vs the week before.`;
+  $('#death-sub').textContent = `From your "Attempt at death set tracker" tab. ${lbs ? 'Pounds' : 'Reps'} across the drops after your last full set; % is vs the last week you tracked it.`;
   $('#vol-death').replaceChildren(el('table', { class: 'vol' },
     el('thead', {}, el('tr', {}, el('th', { text: 'Death set' }), weeks.map(weekHead))),
     el('tbody', {}, D.columns.map((c) => el('tr', {},
       el('td', {}, c.name, el('small', { style: 'font-weight:400;color:var(--muted)', text: dayName(c.day) })),
       weeks.map((w) => { const x = D.weeks[w][c.id];
         if (!x) return el('td', { class: 'num', text: '—' });
-        const before = D.weeks[prevWeek(w)]?.[c.id], ch = before ? pct(lbs ? x.lbs : x.reps, lbs ? before.lbs : before.reps) : null;
+        const before = lastTracked(c.id, w), ch = before ? pct(lbs ? x.lbs : x.reps, lbs ? before.lbs : before.reps) : null;
         return el('td', { class: 'num', title: chain(x.drops) }, lbs ? fmtLbs(x.lbs) : `${x.reps} reps`, el('small', { text: chain(x.drops) }),
           ch == null ? null : el('span', { class: 'dpct ' + (ch > 0 ? 'up' : ch < 0 ? 'down' : ''), text: `${ch > 0 ? '+' : ''}${ch}%` })); }))))));
 }
@@ -781,8 +802,8 @@ function summaryFor(date, day) {
     rows.push({ l, s, sets: s.sets.length, lbs: lbsOf(l, s), prev, prevLbs: prev ? lbsOf(l, prev) : null,
       top: `${fmtW(top)}×${Math.max(...s.sets.filter(([w]) => w === top).map(([, r]) => r))}` });
   }
-  const week = (() => { const d = new Date(date + 'T12:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.toISOString().slice(0, 10); })();
-  const death = DATA.death.columns.filter((c) => c.day === day).map((c) => ({ c, now: DATA.death.weeks[week]?.[c.id], before: DATA.death.weeks[prevWeek(week)]?.[c.id] })).filter((x) => x.now);
+  const week = weekOf(date);
+  const death = DATA.death.columns.filter((c) => c.day === day).map((c) => ({ c, now: DATA.death.weeks[week]?.[c.id], before: lastTracked(c.id, week) })).filter((x) => x.now);
   const compared = rows.filter((r) => r.prev);
   const hit = {}, load = {};
   for (const r of rows) {
@@ -863,7 +884,7 @@ async function drawSummary() {
     let vs = 56; ctx.font = `700 ${vs}px ${FONT}`;
     while (vs > 34 && ctx.measureText(val).width > tw - 44) ctx.font = `700 ${--vs}px ${FONT}`;
     text(val, x + 26, y + 104, vs, C.ink, 700);
-    if (i < 2) { const [t, c] = deltaText(ch); text(`${t} vs last week`, x + 26, y + 136, 20, c, 700); }
+    if (i < 2) { const [t, c] = deltaText(ch); text(`${t} vs last time`, x + 26, y + 136, 20, c, 700); }
     else if (i === 2) {
       if (!S.time) text('not logged', x + 26, y + 136, 20, C.muted);
       else { const [t] = deltaText(ch); text(`${t} · ${(S.time.minutes / S.time.sets).toFixed(1)} min/set`, x + 26, y + 136, 20, C.muted, 700); }
@@ -896,7 +917,7 @@ async function drawSummary() {
   const cols = { lift: P + 18, top: 600, sets: 720, vol: 870, ch: W - P - 18 };
   text('Lift', cols.lift, y + 33, 24, C.ink, 700); text('Top set', cols.top, y + 33, 24, C.ink, 700, 'right');
   text('Sets', cols.sets, y + 33, 24, C.ink, 700, 'right'); text('Volume', cols.vol, y + 33, 24, C.ink, 700, 'right');
-  text('vs last wk', cols.ch, y + 33, 24, C.ink, 700, 'right');
+  text('vs last time', cols.ch, y + 33, 24, C.ink, 700, 'right');
   y += 48;
   S.rows.forEach((r, i) => {
     if (i % 2) { ctx.fillStyle = '#26282C'; ctx.fillRect(P, y, W - 2 * P, rowH); }
@@ -924,7 +945,7 @@ async function drawSummary() {
       text(chain(d.now.drops), P, y + 34, 24, C.muted);
       const ch = d.before ? pct(d.now.lbs, d.before.lbs) : null, [t, c] = deltaText(ch);
       text(fmtLbs(d.now.lbs), W - P, y, 28, C.ink, 700, 'right');
-      text(`${t} vs last week`, W - P, y + 34, 22, c, 700, 'right');
+      text(`${t} vs last time`, W - P, y + 34, 22, c, 700, 'right');
       y += 38;
     }
   }
@@ -934,6 +955,163 @@ async function drawSummary() {
   $('#sum-msg').textContent = '';
 }
 $('#sum-pick')?.addEventListener('change', drawSummary);
+
+// ---- Weekly summary PNG -----------------------------------------------------------
+function weekSummary(week) {
+  const V = DATA.volume, inWeek = (d) => weekOf(d) === week;
+  const days = DATA.days.map((day) => {
+    const rows = [];
+    for (const l of DATA.lifts.filter((x) => x.current && x.day === day)) {
+      const s = l.sessions.find((x) => x.day === day && inWeek(x.date));
+      if (!s) continue;
+      const before = l.sessions.filter((x) => x.date < s.date && !x.skewed).at(-1);
+      rows.push({ l, s, lbs: s.sets.reduce((a, [w, r]) => a + (w + (l.base || 0)) * r, 0),
+        gain: before && !s.skewed ? (s.e1rm + (l.base || 0)) / (before.e1rm + (l.base || 0)) - 1 : null });
+    }
+    const time = DATA.times.find((t) => t.day === day && inWeek(t.date));
+    return { day, rows, time, sets: rows.reduce((a, r) => a + r.s.sets.length, 0), lbs: rows.reduce((a, r) => a + r.lbs, 0),
+      up: rows.filter((r) => r.gain > 0.005).length, judged: rows.filter((r) => r.gain != null).length,
+      death: rows.filter((r) => r.s.death).length };
+  }).filter((d) => d.rows.length);
+  const tot = (w, k, only) => Object.entries(V.workouts[w] || {}).filter(([t]) => !only || only.has(t)).reduce((a, [, x]) => a + x[k], 0);
+  const base = prevWeek(week) >= DATA.split_start && V.workouts[prevWeek(week)] ? prevWeek(week) : null;
+  const n = Math.floor((new Date(week) - new Date(DATA.split_start)) / 6048e5) + 1;
+  const gains = days.flatMap((d) => d.rows.filter((r) => r.gain != null)).sort((a, b) => b.gain - a.gain);
+  const planned = Object.entries(DATA.days_per_week).filter(([w]) => w <= week).sort().at(-1)?.[1] ?? days.length;
+  return { week, n, days, base, gains, planned,
+    sets: tot(week, 'sets'), lbs: tot(week, 'lbs'),
+    // % compares only the days trained in both weeks, so a missed day isn't a 200% swing
+    ...(() => { if (!base) return { setsCh: null, lbsCh: null, partial: false };
+      const both = new Set(Object.keys(V.workouts[week] || {}).filter((t) => (V.workouts[base] || {})[t]));
+      return { setsCh: pct(tot(week, 'sets', both), tot(base, 'sets', both)), lbsCh: pct(tot(week, 'lbs', both), tot(base, 'lbs', both)),
+        partial: both.size < Math.max(Object.keys(V.workouts[week] || {}).length, Object.keys(V.workouts[base] || {}).length) }; })(),
+    minutes: days.reduce((a, d) => a + (d.time?.minutes || 0), 0), timed: days.filter((d) => d.time).length,
+    death: days.reduce((a, d) => a + d.death, 0), muscles: V.muscles[week] || {},
+    moves: DATA.lifts.filter((l) => l.current && l.status === 'move'), drops: DATA.lifts.filter((l) => l.current && l.status === 'drop') };
+}
+async function drawWeekly() {
+  const pick = $('#wk-pick');
+  if (!pick.options.length) {
+    const weeks = DATA.volume.weeks.filter((w) => w >= DATA.split_start);
+    pick.replaceChildren(...weeks.map((w) => el('option', { value: w, text: `Week of ${new Date(w + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` })));
+  }
+  if (!pick.value) return;
+  const S = weekSummary(pick.value), latest = pick.value === pick.options[0].value;
+  try { await Promise.all([document.fonts.load(`700 40px "EB Garamond"`), document.fonts.load(`400 40px "EB Garamond"`)]); } catch {}
+  const W = 1080, P = 64, rowH = 62;
+  const calls = latest ? [...S.moves.map((l) => [l, `${fmtW(l.weight)} → ${fmtW(l.next_weight)}`, C.cyan]), ...S.drops.map((l) => [l, `back to ${fmtW(l.prev_weight)}`, C.red])] : [];
+  const callsH = calls.length ? 80 + Math.ceil(calls.length / 2) * 58 : 0;
+  const gains = S.gains.slice(0, 3), gainsH = gains.length ? 80 + gains.length * 46 : 0;
+  const H = 960 + 48 + S.days.length * rowH + 30 + gainsH + callsH + 90;
+  const cv = $('#wk-canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  const text = (t, x, y, size, color = C.ink, weight = 400, align = 'left') => {
+    ctx.font = `${weight} ${size}px ${FONT}`; ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(t, x, y); ctx.textAlign = 'left'; };
+  ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = C.cyan; ctx.fillRect(P, 56, W - 2 * P, 4);
+  const start = new Date(S.week + 'T12:00'); start.setDate(start.getDate() - 1);
+  const end = new Date(S.week + 'T12:00'); end.setDate(end.getDate() + 5);
+  const md = (d) => d.toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+  text(`${md(start)} – ${md(end)}, ${end.getFullYear()}`.toUpperCase(), P, 112, 26, C.cyan, 700);
+  text(`Week ${S.n} · PPLPPH`, P, 182, 66, C.ink, 700);
+
+  const tiles = [
+    ['Volume', fmtLbs(Math.round(S.lbs)), S.lbsCh, 'vs last week'],
+    ['Sets', String(S.sets), S.setsCh, 'vs last week'],
+    ['Time', S.timed ? `${Math.floor(S.minutes / 60)}h ${String(Math.round(S.minutes % 60)).padStart(2, '0')}m` : '—', null, `${S.timed} of ${S.planned} days logged`],
+    ['Death sets', String(S.death), null, `across ${S.days.length} days`],
+  ];
+  const tw = (W - 2 * P - 3 * 20) / 4;
+  tiles.forEach(([label, val, ch, sub], i) => {
+    const x = P + i * (tw + 20), y = 222;
+    ctx.fillStyle = C.panel; ctx.fillRect(x, y, tw, 150);
+    ctx.fillStyle = C.cyan; ctx.fillRect(x, y, 5, 150);
+    text(label, x + 26, y + 42, 26, C.muted);
+    let vs = 56; ctx.font = `700 ${vs}px ${FONT}`;
+    while (vs > 34 && ctx.measureText(val).width > tw - 44) ctx.font = `700 ${--vs}px ${FONT}`;
+    text(val, x + 26, y + 104, vs, C.ink, 700);
+    if (i < 2) { const [t, c] = deltaText(ch); text(`${t} ${sub}`, x + 26, y + 136, 20, c, 700); }
+    else text(sub, x + 26, y + 136, 20, C.muted);
+  });
+
+  // Body map from the week's muscle sets
+  const hit = {};
+  for (const [m, [d, a]] of Object.entries(S.muscles)) hit[m] = d ? 'p' : a ? 's' : undefined;
+  drawBody(ctx, P - 6, 412, 1.0, hit);
+  const mx = 500, my = 430;
+  text('SETS BY MUSCLE', mx, my, 24, C.cyan, 700);
+  const ms = Object.entries(S.muscles).map(([m, [d, a]]) => ({ m, d, a })).sort((x, y) => (y.d + y.a / 2) - (x.d + x.a / 2)).slice(0, 8);
+  const top = Math.max(...ms.map((x) => x.d + x.a), 1), bw = W - P - mx - 90;
+  ms.forEach((x, i) => {
+    const y = my + 42 + i * 50;
+    text(MUSCLE_NAME[x.m].replace(' (rhomboids, mid traps)', ''), mx, y, 26, C.ink, x.d ? 700 : 400);
+    ctx.fillStyle = C.line; ctx.fillRect(mx, y + 12, bw, 10);
+    ctx.fillStyle = C.cyan; ctx.fillRect(mx, y + 12, bw * x.d / top, 10);
+    ctx.fillStyle = C.cyanLight; ctx.fillRect(mx + bw * x.d / top, y + 12, bw * x.a / top, 10);
+    text(x.d ? `${x.d}${x.a ? ` +${x.a}` : ''}` : `+${x.a}`, W - P, y + 22, 24, C.muted, 400, 'right');
+  });
+  const ky = 912;
+  [[C.cyan, 'Primary'], [C.cyanLight, 'Secondary'], [C.off, 'Not trained']].forEach(([c, t], i) => {
+    ctx.fillStyle = c; ctx.fillRect(P + i * 170, ky - 16, 18, 18); text(t, P + i * 170 + 28, ky, 22, C.muted); });
+  text('sets: main target +assisting', W - P, ky, 22, C.muted, 400, 'right');
+
+  // One row per day
+  let y = 960;
+  ctx.fillStyle = C.panel; ctx.fillRect(P, y, W - 2 * P, 48);
+  const cols = { day: P + 18, sets: 560, vol: 700, time: 830, up: W - P - 18 };
+  text('Day', cols.day, y + 33, 24, C.ink, 700); text('Sets', cols.sets, y + 33, 24, C.ink, 700, 'right');
+  text('Volume', cols.vol, y + 33, 24, C.ink, 700, 'right'); text('Time', cols.time, y + 33, 24, C.ink, 700, 'right');
+  text('Est. max up', cols.up, y + 33, 24, C.ink, 700, 'right');
+  y += 48;
+  S.days.forEach((d, i) => {
+    if (i % 2) { ctx.fillStyle = '#26282C'; ctx.fillRect(P, y, W - 2 * P, rowH); }
+    text(dayName(d.day), cols.day, y + 40, 27, C.ink, 600);
+    text(String(d.sets), cols.sets, y + 40, 26, C.ink, 400, 'right');
+    text(fmtLbs(Math.round(d.lbs)), cols.vol, y + 40, 26, C.ink, 400, 'right');
+    text(d.time ? fmtMin(d.time.minutes) : '—', cols.time, y + 40, 26, d.time ? C.ink : C.muted, 400, 'right');
+    text(`${d.up} of ${d.judged}`, cols.up, y + 40, 26, d.up >= d.judged / 2 ? C.cyan : C.muted, 700, 'right');
+    y += rowH;
+  });
+  ctx.fillStyle = C.line; ctx.fillRect(P, y, W - 2 * P, 2);
+  y += 30;
+
+  if (gains.length) {
+    y += 40; text('BIGGEST EST. MAX GAINS', P, y, 24, C.cyan, 700); y += 10;
+    for (const g of gains) {
+      y += 46;
+      text(g.l.name, P, y, 28, C.ink, 600);
+      text(dayName(g.l.day), P + ctx.measureText(g.l.name).width + 14, y, 20, C.muted);
+      text(`+${Math.round(g.gain * 100)}%`, W - P, y, 28, C.cyan, 700, 'right');
+    }
+  }
+  if (calls.length) {
+    y += 70; text('NEXT WEEK', P, y, 24, C.cyan, 700); y += 10;
+    const cw = (W - 2 * P - 30) / 2;
+    calls.forEach(([l, what, color], i) => {
+      const x = P + (i % 2) * (cw + 30), yy = y + 46 + Math.floor(i / 2) * 58;
+      ctx.fillStyle = C.panel; ctx.fillRect(x, yy - 34, cw, 48);
+      ctx.fillStyle = color; ctx.fillRect(x, yy - 34, 5, 48);
+      let size = 24; ctx.font = `600 ${size}px ${FONT}`;
+      const room = cw - 40 - (ctx.measureText(what).width + 20);
+      while (size > 17 && ctx.measureText(l.name).width > room) ctx.font = `600 ${--size}px ${FONT}`;
+      text(l.name, x + 20, yy, size, C.ink, 600);
+      text(what, x + cw - 16, yy, 22, color, 700, 'right');
+    });
+    y += Math.ceil(calls.length / 2) * 58;
+  }
+  text('Lift Board', P, H - 40, 24, C.muted, 700);
+  text(S.base ? (S.partial ? '% compares only days trained both weeks; est. max vs last time on each lift' : '% compares with the week before; est. max vs the last time you did each lift')
+    : `Week ${S.n} of the split: weekly changes start next week`, W - P, H - 40, 20, C.muted, 400, 'right');
+  $('#wk-msg').textContent = '';
+}
+$('#wk-pick')?.addEventListener('change', drawWeekly);
+$('#wk-save')?.addEventListener('click', () => {
+  $('#wk-canvas').toBlob((b) => {
+    const a = el('a', { href: URL.createObjectURL(b), download: `Lift week of ${$('#wk-pick').value}.png` });
+    document.body.append(a); a.click(); a.remove();
+    $('#wk-msg').textContent = 'Saved to your Downloads folder.';
+  }, 'image/png');
+});
 $('#sum-save')?.addEventListener('click', () => {
   const [date, day] = $('#sum-pick').value.split('|');
   $('#sum-canvas').toBlob((b) => {
@@ -948,7 +1126,7 @@ function showView(name) {
   $('#view-board').hidden = name !== 'board';
   $('#view-volume').hidden = name !== 'volume';
   $('#view-summary').hidden = name !== 'summary';
-  if (name === 'summary') drawSummary();
+  if (name === 'summary') { drawSummary(); drawWeekly(); }
   try { history.replaceState(null, '', name === 'board' ? location.pathname : '#' + name); } catch {}
 }
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
